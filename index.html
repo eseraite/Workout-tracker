@@ -471,7 +471,7 @@ if (today.date !== todayStr()) {
 
 let currentExerciseIdx = null;
 let currentPage = 'workout';
-let reportMetric = 'maxWeight';
+let reportMetrics = new Set(['maxWeight', 'avgRepsPerSet']);
 let trendChart = null;
 
 function todayStr() {
@@ -484,6 +484,52 @@ function fmtDate(str) {
 function fmtDateShort(str) {
   const d = new Date(str + 'T12:00:00');
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+// ── WEEK HELPERS ──────────────────────────────────────────────────────────────
+function getMondayOfWeek(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00');
+  const day = d.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diff);
+  return d.toISOString().slice(0,10);
+}
+function getWeekNumber(mondayStr) {
+  if (sessions.length === 0) return 1;
+  const firstMonday = getMondayOfWeek(sessions[0].date);
+  const ms = new Date(mondayStr + 'T12:00:00') - new Date(firstMonday + 'T12:00:00');
+  return Math.floor(ms / (7*24*60*60*1000)) + 1;
+}
+function getWeekRangeLabel(mondayStr) {
+  const mon = new Date(mondayStr + 'T12:00:00');
+  const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
+  const wn  = getWeekNumber(mondayStr);
+  return `Week ${wn} · ${fmtDateShort(mondayStr)} – ${fmtDateShort(sun.toISOString().slice(0,10))}`;
+}
+
+// Aggregate sessions by week for a given exercise
+function aggregateByWeek(exerciseId) {
+  const weekMap = new Map();
+  sessions.forEach(s => {
+    const entry = s.entries.find(e => e.exerciseId === exerciseId);
+    if (!entry || entry.sets.length === 0) return;
+    const weekKey = getMondayOfWeek(s.date);
+    const sets = entry.sets.filter(s=>s.done).length > 0 ? entry.sets.filter(s=>s.done) : entry.sets;
+    if (!weekMap.has(weekKey)) weekMap.set(weekKey, { maxWeight:0, totalVolume:0, totalReps:0, totalSets:0 });
+    const w = weekMap.get(weekKey);
+    w.maxWeight   = Math.max(w.maxWeight, Math.max(...sets.map(s=>parseFloat(s.weight)||0)));
+    w.totalVolume += totalVolume(sets);
+    w.totalReps   += sets.reduce((a,s)=>a+(parseInt(s.reps)||0),0);
+    w.totalSets   += sets.length;
+  });
+  return [...weekMap.entries()]
+    .sort((a,b) => a[0].localeCompare(b[0]))
+    .map(([weekKey, data]) => ({
+      label: `W${getWeekNumber(weekKey)}`,
+      weekKey,
+      ...data,
+      avgRepsPerSet: data.totalSets > 0 ? parseFloat((data.totalReps/data.totalSets).toFixed(1)) : 0
+    }));
 }
 
 // ── PAGES ────────────────────────────────────────────────────────────────────
@@ -765,24 +811,38 @@ function renderHistory() {
     return;
   }
 
+  // Group sessions by week (most recent first)
+  const weekMap = new Map();
+  sessions.forEach((s, idx) => {
+    const wk = getMondayOfWeek(s.date);
+    if (!weekMap.has(wk)) weekMap.set(wk, []);
+    weekMap.get(wk).push({ ...s, _idx: idx });
+  });
+  const sortedWeeks = [...weekMap.entries()].sort((a,b) => b[0].localeCompare(a[0]));
+
   let html = '';
-  for (let i = sessions.length-1; i >= 0; i--) {
-    const s = sessions[i];
-    html += `<div class="history-session">`;
-    html += `<div class="history-date">${fmtDate(s.date)}</div>`;
-    s.entries.forEach(entry => {
-      const doneSets = entry.sets.filter(s=>s.done);
-      const display  = doneSets.length > 0 ? doneSets : entry.sets;
-      const inline   = display.length === 0 ? 'No sets' : summariseSets(display);
-      const vol = totalVolume(display);
-      html += `<div class="history-entry">
-        <div class="history-entry-name">${entry.name}</div>
-        <div class="history-entry-sets">${inline}${vol > 0 ? ` <span style="color:var(--accent2);margin-left:6px;">${vol.toLocaleString()} kg vol</span>` : ''}</div>
-      </div>`;
+  sortedWeeks.forEach(([mondayStr, weekSessions]) => {
+    html += `<div style="margin-bottom:24px;">`;
+    html += `<div class="history-date">${getWeekRangeLabel(mondayStr)}</div>`;
+    // Sessions within week, most recent first
+    [...weekSessions].reverse().forEach(s => {
+      html += `<div style="margin-bottom:10px;">`;
+      html += `<div style="font-size:12px;color:var(--muted);font-weight:600;margin-bottom:4px;">${fmtDate(s.date)}</div>`;
+      s.entries.forEach(entry => {
+        const doneSets = entry.sets.filter(s=>s.done);
+        const display  = doneSets.length > 0 ? doneSets : entry.sets;
+        const inline   = display.length === 0 ? 'No sets' : summariseSets(display);
+        const vol = totalVolume(display);
+        html += `<div class="history-entry">
+          <div class="history-entry-name">${entry.name}</div>
+          <div class="history-entry-sets">${inline}${vol > 0 ? ` <span style="color:var(--accent2);margin-left:6px;">${vol.toLocaleString()} kg vol</span>` : ''}</div>
+        </div>`;
+      });
+      html += `<button style="color:var(--red);background:none;border:none;font-size:11px;cursor:pointer;padding:2px 0;color:var(--muted);" onclick="deleteSession(${s._idx})">✕ delete this session</button>`;
+      html += `</div>`;
     });
-    html += `<button style="color:var(--red);background:none;border:1px solid #333;border-radius:8px;padding:5px 10px;font-size:12px;cursor:pointer;margin-top:4px;" onclick="deleteSession(${i})">Delete session</button>`;
     html += `</div>`;
-  }
+  });
   page.innerHTML = html;
 }
 
@@ -793,12 +853,19 @@ function deleteSession(idx) {
 }
 
 // ── REPORTS PAGE ──────────────────────────────────────────────────────────────
+const METRIC_DEFS = [
+  { key: 'maxWeight',    label: 'Max Weight',    unit: 'kg',   axis: 'weight', color: '#7c4dff' },
+  { key: 'totalVolume',  label: 'Total Volume',  unit: 'kg',   axis: 'weight', color: '#b388ff' },
+  { key: 'totalReps',    label: 'Total Reps',    unit: 'reps', axis: 'reps',   color: '#4caf50' },
+  { key: 'avgRepsPerSet',label: 'Reps/Set',      unit: 'reps', axis: 'reps',   color: '#ffc107' },
+  { key: 'totalSets',    label: 'Sets',          unit: 'sets', axis: 'reps',   color: '#f44336' },
+];
+
 function renderReports() {
   document.getElementById('headerTitle').textContent = '📊 Trends';
   document.getElementById('headerActions').innerHTML = '';
   const page = document.getElementById('pageReports');
 
-  // Find exercises that have history
   const exercisesWithHistory = exercises.filter(ex =>
     sessions.some(s => s.entries.some(e => e.exerciseId === ex.id && e.sets.length > 0))
   );
@@ -814,19 +881,12 @@ function renderReports() {
   const savedEx = localStorage.getItem('wt_reportEx');
   const selectedId = savedEx && exercisesWithHistory.find(e=>e.id===savedEx) ? savedEx : exercisesWithHistory[0].id;
 
-  const metrics = [
-    { key: 'maxWeight',  label: 'Max Weight' },
-    { key: 'volume',     label: 'Total Volume' },
-    { key: 'totalReps',  label: 'Total Reps' },
-    { key: 'sets',       label: 'Sets Done' },
-  ];
-
   const exOptions = exercisesWithHistory.map(ex =>
     `<option value="${ex.id}" ${ex.id===selectedId?'selected':''}>${ex.name}</option>`
   ).join('');
 
-  const metricTabs = metrics.map(m =>
-    `<button class="metric-tab ${reportMetric===m.key?'active':''}" onclick="setReportMetric('${m.key}')">${m.label}</button>`
+  const metricTabs = METRIC_DEFS.map(m =>
+    `<button class="metric-tab ${reportMetrics.has(m.key)?'active':''}" onclick="toggleReportMetric('${m.key}')">${m.label}</button>`
   ).join('');
 
   page.innerHTML = `
@@ -834,10 +894,11 @@ function renderReports() {
       <div class="section-title mb-8">Exercise</div>
       <select onchange="setReportExercise(this.value)">${exOptions}</select>
     </div>
-    <div class="metric-tabs">${metricTabs}</div>
+    <div class="section-title mb-8">Metrics <span style="font-size:11px;color:var(--muted);font-weight:400;">(tap to toggle)</span></div>
+    <div class="metric-tabs" id="metricTabs">${metricTabs}</div>
     <div id="reportStats" class="chart-stats"></div>
     <div class="chart-wrap">
-      <canvas id="trendChart" height="220"></canvas>
+      <canvas id="trendChart" height="240"></canvas>
     </div>`;
 
   drawChart(selectedId);
@@ -847,118 +908,96 @@ function setReportExercise(id) {
   localStorage.setItem('wt_reportEx', id);
   drawChart(id);
 }
-function setReportMetric(m) {
-  reportMetric = m;
-  const savedEx = localStorage.getItem('wt_reportEx');
-  const exercisesWithHistory = exercises.filter(ex =>
-    sessions.some(s => s.entries.some(e => e.exerciseId === ex.id && e.sets.length > 0))
-  );
-  const id = savedEx && exercisesWithHistory.find(e=>e.id===savedEx) ? savedEx : exercisesWithHistory[0]?.id;
-  // Update tab styles
-  document.querySelectorAll('.metric-tab').forEach(btn => {
-    btn.classList.toggle('active', btn.textContent.toLowerCase().includes(
-      reportMetric === 'maxWeight' ? 'max' :
-      reportMetric === 'volume'    ? 'volume' :
-      reportMetric === 'totalReps' ? 'reps' : 'sets'
-    ));
+
+function toggleReportMetric(key) {
+  if (reportMetrics.has(key)) {
+    if (reportMetrics.size === 1) return; // keep at least one
+    reportMetrics.delete(key);
+  } else {
+    reportMetrics.add(key);
+  }
+  document.querySelectorAll('.metric-tab').forEach((btn, i) => {
+    btn.classList.toggle('active', reportMetrics.has(METRIC_DEFS[i].key));
   });
+  const savedEx = localStorage.getItem('wt_reportEx');
+  const exWithHistory = exercises.filter(ex => sessions.some(s => s.entries.some(e => e.exerciseId === ex.id)));
+  const id = savedEx && exWithHistory.find(e=>e.id===savedEx) ? savedEx : exWithHistory[0]?.id;
   if (id) drawChart(id);
 }
 
-function getMetricValue(entry) {
-  const sets = entry.sets.filter(s=>s.done).length > 0 ? entry.sets.filter(s=>s.done) : entry.sets;
-  if (reportMetric === 'maxWeight') return Math.max(...sets.map(s=>parseFloat(s.weight)||0));
-  if (reportMetric === 'volume')    return totalVolume(sets);
-  if (reportMetric === 'totalReps') return sets.reduce((a,s)=>a+(parseInt(s.reps)||0),0);
-  if (reportMetric === 'sets')      return sets.length;
-  return 0;
-}
-
-function getMetricLabel() {
-  if (reportMetric === 'maxWeight') return 'Max Weight (kg)';
-  if (reportMetric === 'volume')    return 'Total Volume (kg)';
-  if (reportMetric === 'totalReps') return 'Total Reps';
-  if (reportMetric === 'sets')      return 'Sets Done';
-  return '';
-}
-
 function drawChart(exerciseId) {
-  const dataPoints = [];
-  sessions.forEach(s => {
-    const entry = s.entries.find(e => e.exerciseId === exerciseId);
-    if (entry && entry.sets.length > 0) {
-      dataPoints.push({ date: s.date, value: getMetricValue(entry) });
-    }
-  });
-
-  // Stats summary
-  const statsEl = document.getElementById('reportStats');
-  if (statsEl && dataPoints.length > 0) {
-    const vals = dataPoints.map(d=>d.value);
-    const latest = vals[vals.length-1];
-    const best   = Math.max(...vals);
-    const trend  = vals.length >= 2
-      ? (vals[vals.length-1] - vals[vals.length-2]).toFixed(1)
-      : '—';
-    const trendStr = trend === '—' ? '—' : (parseFloat(trend) >= 0 ? '+'+trend : trend);
-    const unit = (reportMetric === 'maxWeight' || reportMetric === 'volume') ? 'kg'
-               : reportMetric === 'totalReps' ? 'reps' : 'sets';
-    statsEl.innerHTML = `
-      <div class="stat-box"><div class="stat-val">${latest}${unit}</div><div class="stat-lbl">Latest</div></div>
-      <div class="stat-box"><div class="stat-val">${best}${unit}</div><div class="stat-lbl">Best</div></div>
-      <div class="stat-box"><div class="stat-val">${trendStr}</div><div class="stat-lbl">vs prev</div></div>`;
-  }
-
-  const labels = dataPoints.map(d => fmtDateShort(d.date));
-  const values = dataPoints.map(d => d.value);
-
+  const weekData = aggregateByWeek(exerciseId);
   const canvas = document.getElementById('trendChart');
   if (!canvas) return;
-
   if (trendChart) { trendChart.destroy(); trendChart = null; }
 
-  if (dataPoints.length === 0) {
+  // Stats summary (latest week)
+  const statsEl = document.getElementById('reportStats');
+  if (statsEl && weekData.length > 0) {
+    const latest = weekData[weekData.length-1];
+    const prev   = weekData.length >= 2 ? weekData[weekData.length-2] : null;
+    const wStr   = prev ? (latest.maxWeight - prev.maxWeight >= 0 ? '+' : '') + (latest.maxWeight - prev.maxWeight).toFixed(1) + 'kg' : '—';
+    const rStr   = prev ? (latest.avgRepsPerSet - prev.avgRepsPerSet >= 0 ? '+' : '') + (latest.avgRepsPerSet - prev.avgRepsPerSet).toFixed(1) : '—';
+    statsEl.innerHTML = `
+      <div class="stat-box"><div class="stat-val">${latest.maxWeight}kg</div><div class="stat-lbl">Max weight</div></div>
+      <div class="stat-box"><div class="stat-val">${latest.avgRepsPerSet}</div><div class="stat-lbl">Reps/set</div></div>
+      <div class="stat-box"><div class="stat-val">${latest.totalSets}</div><div class="stat-lbl">Sets (week)</div></div>`;
+  }
+
+  if (weekData.length === 0) {
     canvas.parentElement.innerHTML += '<p style="text-align:center;color:var(--muted);padding:20px;font-size:14px;">No data for this exercise yet.</p>';
     return;
   }
 
+  const labels = weekData.map(d => d.label);
+  const datasets = [];
+  const hasWeightMetric = [...reportMetrics].some(k => METRIC_DEFS.find(m=>m.key===k)?.axis === 'weight');
+  const hasRepsMetric   = [...reportMetrics].some(k => METRIC_DEFS.find(m=>m.key===k)?.axis === 'reps');
+
+  METRIC_DEFS.forEach(m => {
+    if (!reportMetrics.has(m.key)) return;
+    const isBar = m.axis === 'weight';
+    datasets.push({
+      type: isBar ? 'bar' : 'line',
+      label: m.label,
+      data: weekData.map(d => d[m.key]),
+      backgroundColor: isBar ? m.color + 'aa' : 'transparent',
+      borderColor: m.color,
+      borderWidth: isBar ? 0 : 2.5,
+      borderRadius: isBar ? 6 : 0,
+      pointBackgroundColor: m.color,
+      pointRadius: isBar ? 0 : 4,
+      tension: 0.3,
+      yAxisID: m.axis,
+    });
+  });
+
+  const scales = {
+    x: { ticks: { color:'#888', font:{size:11} }, grid: { color:'#222' } }
+  };
+  if (hasWeightMetric) scales.weight = {
+    type: 'linear', position: 'left',
+    ticks: { color:'#b388ff', font:{size:11} }, grid: { color:'#222' },
+    title: { display: true, text: 'kg', color:'#b388ff', font:{size:11} }
+  };
+  if (hasRepsMetric) scales.reps = {
+    type: 'linear', position: 'right',
+    ticks: { color:'#4caf50', font:{size:11} }, grid: { drawOnChartArea: false },
+    title: { display: true, text: 'reps/sets', color:'#4caf50', font:{size:11} }
+  };
+
   trendChart = new Chart(canvas, {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [{
-        label: getMetricLabel(),
-        data: values,
-        backgroundColor: 'rgba(124,77,255,0.7)',
-        borderColor: '#7c4dff',
-        borderWidth: 2,
-        borderRadius: 6,
-      }]
-    },
+    data: { labels, datasets },
     options: {
       responsive: true,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            label: ctx => {
-              const unit = (reportMetric==='maxWeight'||reportMetric==='volume') ? ' kg' : reportMetric==='totalReps' ? ' reps' : ' sets';
-              return ctx.parsed.y + unit;
-            }
-          }
-        }
+        legend: { display: true, labels: { color:'#ccc', font:{size:11}, boxWidth:12 } },
+        tooltip: { callbacks: {
+          label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y} ${METRIC_DEFS.find(m=>m.label===ctx.dataset.label)?.unit||''}`
+        }}
       },
-      scales: {
-        x: {
-          ticks: { color: '#888', font: { size: 11 } },
-          grid:  { color: '#222' }
-        },
-        y: {
-          ticks: { color: '#888', font: { size: 11 } },
-          grid:  { color: '#222' },
-          beginAtZero: false,
-        }
-      }
+      scales
     }
   });
 }
